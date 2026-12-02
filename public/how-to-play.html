@@ -210,6 +210,9 @@
       .card + .card {
         margin-top: 16px;
       }
+      .card[id] {
+        scroll-margin-top: 78px;
+      }
 
       /* Payout / bet tables */
       table.pay {
@@ -346,6 +349,7 @@
 
         <h2>Card tables</h2>
         <a href="#blackjack">Blackjack</a>
+        <a href="#freebet">&nbsp;&nbsp;Free Bet &amp; Pot of Gold</a>
         <a href="#baccarat">Baccarat</a>
         <a href="#paigow">Pai Gow Poker</a>
         <a href="#uth">Ultimate Texas Hold'em</a>
@@ -496,6 +500,47 @@
             <div class="tip">
               <b>Basic strategy</b> (hit/stand/double per dealer up-card) cuts the edge to well under
               1%. When in doubt: stand on hard 17+, always split aces and eights, never split tens.
+            </div>
+          </div>
+
+          <div class="card" id="freebet">
+            <h4>Free Bet Blackjack &amp; the Pot of Gold <span class="pill">side bet</span></h4>
+            <p>
+              Pick <strong>Free Bet</strong> from the game menu and the house pays for some of your
+              doubles and splits:
+            </p>
+            <ul>
+              <li><strong>Free Double</strong> on any two-card hard 9, 10 or 11.</li>
+              <li><strong>Free Split</strong> on any pair except tens (re-splits are free too).</li>
+              <li>
+                The buttons say <strong>Free Double</strong> / <strong>Free Split</strong> when the
+                house is paying, and a gold <strong>FREE</strong> button sits beside your chips. It
+                pays like your own money when the hand wins, costs you nothing when it loses, and is
+                taken back on a push.
+              </li>
+              <li>The catch: a <strong>dealer 22 pushes</strong> every hand still standing. Your blackjack still wins.</li>
+            </ul>
+            <p>
+              The <strong>Pot of Gold</strong> side bet (up to 100) pays on how many free-bet buttons
+              you collect in the round — every free double and every free split counts, whether those
+              hands win or not. The marker on your seat fills in as they land.
+            </p>
+            <table class="pay">
+              <caption>Pot of Gold</caption>
+              <tr><th>Free bets collected</th><th>Pays</th></tr>
+              <tr><td>1</td><td>3 to 1</td></tr>
+              <tr><td>2</td><td>12 to 1</td></tr>
+              <tr><td>3</td><td>30 to 1</td></tr>
+              <tr><td>4</td><td>60 to 1</td></tr>
+              <tr><td>5</td><td>100 to 1</td></tr>
+              <tr><td>6</td><td>300 to 1</td></tr>
+              <tr><td>7</td><td>1000 to 1</td></tr>
+              <tr><td>None</td><td>loses</td></tr>
+            </table>
+            <div class="tip">
+              <b>House edge 6.2%</b> — measured by dealing 20 million rounds of Free Bet with basic
+              strategy, not copied from a brochure. About one round in six earns at least one free
+              bet; seven is roughly a one-in-650,000 shot.
             </div>
           </div>
         </section>

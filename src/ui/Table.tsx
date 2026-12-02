@@ -1,5 +1,5 @@
 import { evaluate } from '../engine/hand'
-import { ratio } from '../engine/rules'
+import { offersPotOfGold, POT_OF_GOLD_PAYS, ratio } from '../engine/rules'
 import type { Game } from '../engine/table'
 import { PlayingCard } from './Card'
 import { SeatView, totalLabel } from './Seat'
@@ -53,7 +53,14 @@ function FeltLegend({ game }: { game: Game }) {
       <div className="legend-line legend-major">BLACKJACK PAYS {pays}</div>
       <div className="legend-line">
         DEALER MUST {r.dealerHitsSoft17 ? 'HIT' : 'STAND ON'} SOFT 17
+        {r.dealerPush22 ? ' · DEALER 22 PUSHES' : ''}
       </div>
+      {offersPotOfGold(r) && (
+        <div className="legend-line legend-gold">
+          FREE DOUBLES &amp; SPLITS · POT OF GOLD PAYS UP TO{' '}
+          {POT_OF_GOLD_PAYS[POT_OF_GOLD_PAYS.length - 1]} TO 1
+        </div>
+      )}
       <div className="legend-line legend-small">
         {r.decks} DECK{r.decks === 1 ? '' : 'S'} · INSURANCE PAYS{' '}
         {r.insurance ? `${r.insurancePayout[0]} TO ${r.insurancePayout[1]}` : 'NOTHING'} ·{' '}

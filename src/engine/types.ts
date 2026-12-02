@@ -163,6 +163,13 @@ export interface Seat {
   hands: Hand[]
   insurance: number
   insuranceReturned?: number
+  /** Free Bet: how many free-bet buttons this seat was handed this round — one for
+   *  every free double and one for every free split. The Pot of Gold pays on it. */
+  freeBets: number
+  /** Free Bet: the Pot of Gold side bet staked this round (0 when none). */
+  potOfGold: number
+  /** What the Pot of Gold handed back at settlement: stake plus winnings, or 0. */
+  potOfGoldReturned?: number
   tookEvenMoney: boolean
   /** Per-round: this seat has already answered the insurance / early-surrender
    *  offer, so the engine doesn't ask twice. */

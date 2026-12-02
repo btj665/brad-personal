@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
     "sim": "tsx scripts/sim.ts",
     "edge": "tsx scripts/edge.ts",
+    "pog:edge": "tsx scripts/potofgold.ts",
     "poker:freq": "tsx scripts/poker-freq.ts",
     "uth:edge": "tsx scripts/uth-edge.ts",
     "uth:trips": "tsx scripts/uth-trips.ts",

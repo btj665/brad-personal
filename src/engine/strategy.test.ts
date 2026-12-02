@@ -20,6 +20,8 @@ function seat(bankroll = 10_000): Seat {
     baseBet: 10,
     hands: [],
     insurance: 0,
+    freeBets: 0,
+    potOfGold: 0,
     tookEvenMoney: false,
     insuranceDecided: false,
     earlySurrenderDecided: false,

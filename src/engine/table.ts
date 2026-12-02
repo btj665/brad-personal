@@ -14,6 +14,9 @@ import {
   isFreeDouble,
   isFreeSplit,
   legalActions,
+  offersPotOfGold,
+  POT_OF_GOLD_MAX,
+  potOfGoldPays,
   ratio,
   spanishBonus,
   wagerUnit,
@@ -183,12 +186,23 @@ export class Game {
 
   // -------------------------------------------------------------- human input
 
-  placeBet(amount: number): void {
+  /** Bet the hand, and optionally the Pot of Gold beside it. The side bet only
+   *  exists at a Free Bet table, is capped at POT_OF_GOLD_MAX, and can only take
+   *  what's left after the main bet — it never squeezes the hand itself. */
+  placeBet(amount: number, potOfGold = 0): void {
     if (this.phase !== 'betting') return
     const seat = this.human
     const bet = Math.min(amount, seat.bankroll, this.rules.maxBet)
     if (bet < this.rules.minBet) return
     this.commitBet(seat, bet)
+
+    const side = offersPotOfGold(this.rules)
+      ? Math.floor(Math.max(0, Math.min(potOfGold, POT_OF_GOLD_MAX, seat.bankroll)))
+      : 0
+    if (side > 0) {
+      seat.bankroll -= side
+      seat.potOfGold = side
+    }
     this.touch()
   }
 
@@ -408,6 +422,9 @@ export class Game {
     seat.baseBet = amount
     seat.hands = [makeHand(`${seat.index}-0`, [], amount)]
     seat.sittingOut = false
+    seat.freeBets = 0
+    seat.potOfGold = 0
+    seat.potOfGoldReturned = undefined
   }
 
   // --- dealing
@@ -638,8 +655,10 @@ export class Game {
         const free = isFreeDouble(hand, this.rules)
         // A free double never touches the bankroll: the house's chip sits beside
         // the player's and is only ever settled, never staked.
-        if (free) hand.freeBet += amount
-        else {
+        if (free) {
+          hand.freeBet += amount
+          seat.freeBets++
+        } else {
           seat.bankroll -= amount
           hand.bet += amount
         }
@@ -659,7 +678,8 @@ export class Game {
         // does it.
         const amount = wagerUnit(hand)
         const free = isFreeSplit(hand, this.rules)
-        if (!free) seat.bankroll -= amount
+        if (free) seat.freeBets++
+        else seat.bankroll -= amount
 
         const moved = hand.cards.pop()!
         const aces = hand.splitAces || hand.cards[0].rank === 'A'
@@ -821,6 +841,22 @@ export class Game {
         }
       }
 
+      // The Pot of Gold is settled on the buttons alone: it doesn't care whether
+      // the hands that earned them won, lost or pushed.
+      if (seat.potOfGold > 0) {
+        const pays = potOfGoldPays(seat.freeBets)
+        seat.potOfGoldReturned = pays > 0 ? seat.potOfGold * (pays + 1) : 0
+        seat.bankroll += seat.potOfGoldReturned
+        const n = seat.freeBets
+        // Only the human can stake it, so the lines don't need a name ("You
+        // collects" is how a template reads when the name is "You").
+        this.say(
+          pays > 0
+            ? `Pot of Gold! ${n} free bet${n === 1 ? '' : 's'} pays ${pays} to 1: +${(seat.potOfGold * pays).toLocaleString()}.`
+            : 'The Pot of Gold goes empty — no free bets this round.',
+        )
+      }
+
       if (seat.bankroll < this.rules.minBet) seat.busted = true
     }
   }
@@ -917,6 +953,9 @@ export class Game {
       seat.baseBet = 0
       seat.insurance = 0
       seat.insuranceReturned = undefined
+      seat.freeBets = 0
+      seat.potOfGold = 0
+      seat.potOfGoldReturned = undefined
       seat.tookEvenMoney = false
       seat.insuranceDecided = false
       seat.earlySurrenderDecided = false
@@ -949,6 +988,8 @@ function makeSeat(index: number, name: string, bot: BotProfile | null, bankroll:
     baseBet: 0,
     hands: [],
     insurance: 0,
+    freeBets: 0,
+    potOfGold: 0,
     tookEvenMoney: false,
     insuranceDecided: false,
     earlySurrenderDecided: false,

@@ -102,7 +102,7 @@ export const PRESETS: Preset[] = [
     id: 'free-bet',
     edge: 1.19,
     published: 1.04,
-    note: 'The house pays for your doubles and your splits — free double on any hard 9, 10 or 11, free split on any pair but tens — and takes it all back with one line of small print: a dealer 22 pushes. Your blackjack still beats it.',
+    note: 'The house pays for your doubles and your splits — free double on any hard 9, 10 or 11, free split on any pair but tens — and takes it all back with one line of small print: a dealer 22 pushes. Your blackjack still beats it. Back it with the Pot of Gold, which pays on every free bet you collect — up to 1000 to 1.',
     rules: {
       ...DEFAULT_RULES,
       label: 'Free Bet',

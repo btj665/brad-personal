@@ -20,6 +20,8 @@ import {
   isFreeDouble,
   isFreeSplit,
   legalActions,
+  POT_OF_GOLD_MAX,
+  potOfGoldPays,
   spanishBonus,
   wagerUnit,
 } from './rules'
@@ -50,6 +52,8 @@ function seat(bankroll = 1000): Seat {
     baseBet: 10,
     hands: [],
     insurance: 0,
+    freeBets: 0,
+    potOfGold: 0,
     tookEvenMoney: false,
     insuranceDecided: false,
     earlySurrenderDecided: false,
@@ -77,9 +81,9 @@ function stacked(rules: RuleSet, order: Array<Rank | [Rank, Suit]>, opts: { auto
 }
 
 /** Drive a heads-up game by hand, answering each prompt from a script. */
-function play(game: Game, bet: number, script: string[]): void {
+function play(game: Game, bet: number, script: string[], potOfGold = 0): void {
   game.runUntilInput()
-  game.placeBet(bet)
+  game.placeBet(bet, potOfGold)
   let guard = 0
   for (;;) {
     const beat = game.runUntilInput()
@@ -245,6 +249,156 @@ describe('Free Bet: the accounting on a free wager', () => {
       expect(h.cards).toHaveLength(2)
       expect(h.splitAces).toBe(true)
     }
+  })
+})
+
+describe('Free Bet: the Pot of Gold side bet', () => {
+  // Every case: a 10 bet and a 5 Pot of Gold, so the bankroll arithmetic reads
+  // 1000 − 10 − 5 + (whatever the hands return) + (whatever the pot returns).
+
+  it('pays 3 to 1 on one free bet — a free split', () => {
+    // 8,8 v 6 → free split; each half draws a ten for 18; dealer 6,10 draws an
+    // ace to a hard 17 and stands.
+    const game = stacked(FREE_BET, ['8', '6', '8', '10', '10', '10', 'A'], { auto: false })
+    play(game, 10, ['split', 'stand', 'stand'], 5)
+
+    const seat = game.human
+    expect(seat.freeBets).toBe(1)
+    expect(seat.potOfGold).toBe(5)
+    expect(seat.potOfGoldReturned).toBe(5 * (3 + 1))
+    // Hands: 20 on the paid half, 10 on the free half. Pot: 20.
+    expect(seat.bankroll).toBe(1000 - 10 - 5 + 20 + 10 + 20)
+  })
+
+  it('pays 12 to 1 on two — a free split, then a free double on one half', () => {
+    // 8,8 v 6 → free split. The first half draws a 3 for 11 and free doubles into
+    // a 9 for 20; the second half draws a ten for 18. Dealer 6,10,A = 17.
+    const game = stacked(FREE_BET, ['8', '6', '8', '10', '3', '9', '10', 'A'], { auto: false })
+    play(game, 10, ['split', 'double', 'stand'], 5)
+
+    const seat = game.human
+    expect(seat.freeBets).toBe(2)
+    expect(seat.hands[0].freeBet).toBe(10) // the free double
+    expect(seat.hands[1].freeBet).toBe(10) // the free split
+    expect(seat.potOfGoldReturned).toBe(5 * (12 + 1))
+    // Hands: 30 (own 10 back + 10 won + 10 on the free double) and 10 (free split).
+    expect(seat.bankroll).toBe(1000 - 10 - 5 + 30 + 10 + 65)
+  })
+
+  it('pays on the buttons even when the hand that earned them loses', () => {
+    // 6,5 v 10: free double into a 4 for 15; the dealer stands on 17.
+    const game = stacked(FREE_BET, ['6', '10', '5', '7', '4'], { auto: false })
+    play(game, 10, ['double'], 5)
+
+    const seat = game.human
+    expect(seat.hands[0].outcome).toBe('lose')
+    expect(seat.freeBets).toBe(1)
+    expect(seat.potOfGoldReturned).toBe(20)
+    expect(seat.bankroll).toBe(1000 - 10 - 5 + 0 + 20)
+  })
+
+  it('loses with no free bets, however the hand goes', () => {
+    // 10,9 v 6 — stand on 19 and win, but nothing was ever free.
+    const game = stacked(FREE_BET, ['10', '6', '9', '10', 'A'], { auto: false })
+    play(game, 10, ['stand'], 5)
+
+    const seat = game.human
+    expect(seat.hands[0].outcome).toBe('win')
+    expect(seat.freeBets).toBe(0)
+    expect(seat.potOfGoldReturned).toBe(0)
+    expect(seat.bankroll).toBe(1000 - 10 - 5 + 20)
+  })
+
+  it('only exists at a table that hands out free bets', () => {
+    const game = stacked(DEFAULT_RULES, ['10', '6', '9', '10', 'A'], { auto: false })
+    play(game, 10, ['stand'], 5)
+
+    expect(game.human.potOfGold).toBe(0)
+    expect(game.human.bankroll).toBe(1000 - 10 + 20) // the side bet was never taken
+  })
+
+  it('is capped, and never takes more than the bankroll leaves after the main bet', () => {
+    const big = stacked(FREE_BET, ['10', '6', '9', '10', 'A'], { auto: false })
+    big.runUntilInput()
+    big.placeBet(10, 5000)
+    expect(big.human.potOfGold).toBe(POT_OF_GOLD_MAX)
+
+    const short = stacked(FREE_BET, ['10', '6', '9', '10', 'A'], { auto: false })
+    short.human.bankroll = 30
+    short.runUntilInput()
+    short.placeBet(25, 50)
+    expect(short.human.potOfGold).toBe(5)
+    expect(short.human.bankroll).toBe(0)
+  })
+
+  it('reads the pay table by button count, capped at the top tier', () => {
+    expect(potOfGoldPays(0)).toBe(0)
+    expect(potOfGoldPays(1)).toBe(3)
+    expect(potOfGoldPays(2)).toBe(12)
+    expect(potOfGoldPays(7)).toBe(1000)
+    expect(potOfGoldPays(11)).toBe(1000)
+  })
+
+  it('balances to the chip over thousands of real rounds', () => {
+    // Unstacked shoes, the human played by the basic-strategy bot through the
+    // normal input path, a Pot of Gold every round. Every round must account
+    // exactly: the bankroll moves by the hands' net, the insurance's net and the
+    // pot's net — and the pot pays precisely what its button count says, where
+    // the count is cross-checked against the free plays the dealer called out.
+    const profile = BOT_ROSTER[0].profile
+    let paidRounds = 0
+    for (let g = 0; g < 6; g++) {
+      const game = new Game({
+        rules: FREE_BET,
+        seed: 900 + g,
+        humanSeat: 0,
+        humanBankroll: 1_000_000,
+        humanBot: null,
+        bots: [],
+      })
+      const seat = game.human
+      for (let r = 0; r < 600; r++) {
+        game.runUntilInput()
+        const before = seat.bankroll
+        game.placeBet(10, 5)
+        for (let guard = 0; ; guard++) {
+          if (guard > 60) throw new Error('stuck')
+          const beat = game.runUntilInput()
+          if (beat.type === 'settle' || beat.type === 'roundOver') break
+          if (beat.type === 'awaitInsurance') {
+            beat.evenMoney ? game.takeEvenMoney(false) : game.takeInsurance(false)
+          } else if (beat.type === 'awaitEarlySurrender') {
+            game.earlySurrenderDecision(false)
+          } else if (beat.type === 'awaitAction') {
+            const hand = seat.hands[beat.hand]
+            const pick = botAction(profile, hand, game.upcard!, seat, {
+              rules: game.rules,
+              trueCount: game.trueCount,
+            })
+            game.act(beat.actions.includes(pick) ? pick : 'stand')
+          }
+        }
+
+        const hands = seat.hands.reduce((n, h) => n + (h.returned ?? 0) - h.bet, 0)
+        const insurance = (seat.insuranceReturned ?? 0) - seat.insurance
+        const pot = (seat.potOfGoldReturned ?? 0) - seat.potOfGold
+        expect(seat.bankroll - before).toBe(hands + insurance + pot)
+
+        const pays = potOfGoldPays(seat.freeBets)
+        expect(seat.potOfGoldReturned).toBe(pays > 0 ? 5 * (pays + 1) : 0)
+
+        const called = game.log.filter(
+          (e) =>
+            e.round === game.round &&
+            (e.text.startsWith(`${seat.name} takes a free double`) ||
+              e.text.startsWith(`${seat.name} free splits`)),
+        ).length
+        expect(seat.freeBets).toBe(called)
+        if (pays > 0) paidRounds++
+      }
+    }
+    // Roughly one round in six earns a free bet; make sure the test saw plenty.
+    expect(paidRounds).toBeGreaterThan(300)
   })
 })
 

@@ -2,6 +2,7 @@ import { evaluate, isBlackjack } from '../engine/hand'
 import type { Card, Hand, Outcome, RuleSet, Seat } from '../engine/types'
 import { PlayingCard } from './Card'
 import { ChipStack } from './Chips'
+import { PotOfGoldMarker } from './PotOfGold'
 
 const OUTCOME_LABEL: Record<Outcome, string> = {
   blackjack: 'Blackjack',
@@ -55,7 +56,20 @@ function HandView({
         {hand.surrendered && <span className="tag">Surrendered</span>}
       </div>
 
-      <ChipStack amount={hand.surrendered ? hand.bet / 2 : hand.bet} denominations={rules.chips} />
+      <div className="hand-wager">
+        <ChipStack amount={hand.surrendered ? hand.bet / 2 : hand.bet} denominations={rules.chips} />
+        {/* The house's chip on a free double or a free split — the "free bet"
+            button a Free Bet dealer sets beside the player's own stake. */}
+        {hand.freeBet > 0 && (
+          <span
+            className="free-lammer"
+            title="The house's free bet on this hand: it pays like your own chips when you win, costs you nothing when you lose, and is taken back on a push."
+          >
+            <span className="free-lammer-word">Free</span>
+            <b>{hand.freeBet.toLocaleString()}</b>
+          </span>
+        )}
+      </div>
 
       {settled && (
         <div className={`outcome outcome-${won ? 'win' : hand.outcome === 'push' ? 'push' : 'lose'}`}>
@@ -108,6 +122,7 @@ export function SeatView({
         )}
       </div>
 
+      {seat.potOfGold > 0 && <PotOfGoldMarker seat={seat} />}
       {seat.insurance > 0 && <div className="insurance-marker">Insured {seat.insurance}</div>}
       {seat.tookEvenMoney && <div className="insurance-marker">Even money</div>}
 

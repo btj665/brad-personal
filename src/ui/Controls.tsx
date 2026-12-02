@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
 
+import { isFreeDouble, isFreeSplit, offersPotOfGold } from '../engine/rules'
 import { basicStrategy } from '../engine/strategy/basic'
 import type { Beat, Game } from '../engine/table'
-import type { Action } from '../engine/types'
+import type { Action, Hand, RuleSet } from '../engine/types'
 import { Chip } from './Chips'
+import { PotOfGoldBet } from './PotOfGold'
 
 const ACTION_LABEL: Record<Action, string> = {
   hit: 'Hit',
@@ -11,6 +13,19 @@ const ACTION_LABEL: Record<Action, string> = {
   double: 'Double',
   split: 'Split',
   surrender: 'Surrender',
+}
+
+/** At a Free Bet table the house pays for some doubles and splits. Say so on the
+ *  button — "Free Double" — so the player can see the gift before they take it. */
+function labelFor(action: Action, hand: Hand | undefined, rules: RuleSet): string {
+  if (hand && action === 'double' && isFreeDouble(hand, rules)) return 'Free Double'
+  if (hand && action === 'split' && isFreeSplit(hand, rules)) return 'Free Split'
+  return ACTION_LABEL[action]
+}
+
+function isFreeAction(action: Action, hand: Hand | undefined, rules: RuleSet): boolean {
+  if (!hand) return false
+  return (action === 'double' && isFreeDouble(hand, rules)) || (action === 'split' && isFreeSplit(hand, rules))
 }
 
 const ACTION_KEY: Record<Action, string> = {
@@ -34,6 +49,11 @@ export function Controls({
   const seat = game.human
   const [stake, setStake] = useState(rules.minBet)
   const [lastBet, setLastBet] = useState(rules.minBet)
+  // The Pot of Gold side bet, which only a Free Bet table offers.
+  const [side, setSide] = useState(0)
+  const [lastSide, setLastSide] = useState(0)
+  const offerPot = offersPotOfGold(rules)
+  const sideBet = offerPot ? side : 0
 
   // A new table, or a new minimum, resets the chips in front of you.
   useEffect(() => {
@@ -66,7 +86,8 @@ export function Controls({
 
   if (pending.type === 'awaitBet') {
     const canAfford = (n: number) => n <= seat.bankroll
-    const valid = stake >= rules.minBet && stake <= rules.maxBet && canAfford(stake)
+    const valid =
+      stake >= rules.minBet && stake <= rules.maxBet && canAfford(stake) && canAfford(stake + sideBet)
 
     const add = (n: number) => setStake((s) => Math.min(rules.maxBet, Math.min(s + n, seat.bankroll)))
 
@@ -93,23 +114,38 @@ export function Controls({
           </div>
         </div>
 
+        {offerPot && (
+          <PotOfGoldBet
+            side={side}
+            onChange={setSide}
+            room={Math.max(0, seat.bankroll - stake)}
+            chips={rules.chips}
+          />
+        )}
+
         <div className="button-row">
           <button className="btn btn-ghost" onClick={() => setStake(rules.minBet)}>
             Clear
           </button>
           <button
             className="btn btn-ghost"
-            onClick={() => setStake(Math.min(lastBet, seat.bankroll, rules.maxBet))}
+            onClick={() => {
+              const bet = Math.min(lastBet, seat.bankroll, rules.maxBet)
+              setStake(bet)
+              if (offerPot) setSide(Math.max(0, Math.min(lastSide, seat.bankroll - bet)))
+            }}
             disabled={lastBet > seat.bankroll}
           >
             Repeat {lastBet}
+            {offerPot && lastSide > 0 ? ` + ${lastSide}` : ''}
           </button>
           <button
             className="btn btn-primary"
             disabled={!valid}
             onClick={() => {
               setLastBet(stake)
-              game.placeBet(stake)
+              setLastSide(sideBet)
+              game.placeBet(stake, sideBet)
             }}
           >
             Deal
@@ -198,7 +234,7 @@ export function Controls({
       <div className="controls">
         {coach && book && (
           <div className="coach">
-            Book says <b>{ACTION_LABEL[book]}</b>
+            Book says <b>{labelFor(book, hand, rules)}</b>
             {seat.hands.length > 1 ? ` on hand ${pending.hand + 1}` : ''}.
           </div>
         )}
@@ -206,13 +242,15 @@ export function Controls({
           {(['hit', 'stand', 'double', 'split', 'surrender'] as Action[]).map((action) => {
             const legal = pending.actions.includes(action)
             if (!legal) return null
+            const free = isFreeAction(action, hand, rules)
             return (
               <button
                 key={action}
-                className={`btn btn-action${action === 'hit' || action === 'stand' ? ' btn-primary' : ''}`}
+                className={`btn btn-action${action === 'hit' || action === 'stand' ? ' btn-primary' : ''}${free ? ' btn-free' : ''}`}
                 onClick={() => game.act(action)}
+                title={free ? 'The house puts up this bet: it pays like your own chips and costs you nothing if it loses.' : undefined}
               >
-                {ACTION_LABEL[action]}
+                {labelFor(action, hand, rules)}
                 <span className="key">{ACTION_KEY[action]}</span>
               </button>
             )

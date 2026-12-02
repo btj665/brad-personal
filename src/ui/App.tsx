@@ -115,11 +115,13 @@ export function BlackjackScreen() {
 
   const log = useMemo(() => game.log.slice(-7).reverse(), [game.log, game.version])
 
-  // The round's net across every hand the human played, plus insurance.
+  // The round's net across every hand the human played, plus insurance and the
+  // Pot of Gold.
   const settled = game.phase === 'settled'
   const winNet = settled
     ? game.human.hands.reduce((sum, hand) => sum + ((hand.returned ?? 0) - hand.bet), 0) +
-      ((game.human.insuranceReturned ?? 0) - game.human.insurance)
+      ((game.human.insuranceReturned ?? 0) - game.human.insurance) +
+      ((game.human.potOfGoldReturned ?? 0) - game.human.potOfGold)
     : 0
 
   // Free Bet only: what the house currently has riding on the player's hands. It
