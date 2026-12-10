@@ -10845,6 +10845,127 @@ main.main {
   letter-spacing: 0.08em;
   word-break: break-all;
 }
+/* Authenticator setup, built for doing it all on one phone: numbered steps, an
+   "open in app" link and a copy button ahead of the QR code, and a code box with
+   a Paste button that submits by itself. */
+.auth-step {
+  display: flex;
+  gap: 11px;
+  align-items: flex-start;
+}
+.auth-step-n {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 0.75rem;
+  font-weight: 800;
+  color: #1a1206;
+  background: var(--brass);
+  margin-top: 1px;
+}
+.auth-step-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.auth-step-title {
+  color: #f0f2f4;
+  font-size: 0.92rem;
+}
+.auth-app {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+a.auth-submit,
+.auth-app-open {
+  display: block;
+  text-align: center;
+  text-decoration: none;
+  margin-top: 0;
+}
+.auth-secondary {
+  display: block;
+  width: 100%;
+  text-align: center;
+  text-decoration: none;
+  background: #1d2127;
+  border: 1px solid #343b43;
+  color: #e9ecef;
+  border-radius: 10px;
+  padding: 11px 12px;
+  font-size: 0.95rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.auth-secondary:hover {
+  border-color: var(--brass);
+}
+.auth-key {
+  display: block;
+  text-align: center;
+  background: #0e1013;
+  border: 1px solid #2b3138;
+  border-radius: 8px;
+  padding: 8px;
+  color: #e8d4a4;
+  font-size: 0.86rem;
+  letter-spacing: 0.06em;
+  word-spacing: 0.12em;
+  line-height: 1.6;
+  word-break: break-word;
+  /* One tap selects the whole key, for when the clipboard is off-limits. */
+  user-select: all;
+  -webkit-user-select: all;
+}
+.auth-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: #8d969e;
+}
+.auth-more summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  color: #9aa4ac;
+  list-style: revert;
+}
+.auth-more[open] summary {
+  margin-bottom: 9px;
+}
+.auth-code-row {
+  display: flex;
+  gap: 8px;
+}
+.auth-field input.auth-code {
+  flex: 1;
+  min-width: 0;
+  font-size: 1.3rem;
+  letter-spacing: 0.32em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.auth-paste {
+  flex: none;
+  background: #1d2127;
+  border: 1px solid #343b43;
+  color: #e9ecef;
+  border-radius: 9px;
+  padding: 0 14px;
+  font-size: 0.9rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.auth-paste:disabled,
+.auth-field input.auth-code:disabled {
+  opacity: 0.55;
+}
+
 .auth-fineprint {
   margin: 16px 0 0;
   font-size: 0.75rem;

@@ -8,6 +8,14 @@ import { useEffect, useRef, useState } from 'react'
 
 import { requireSupabase } from '../supa/client'
 import { useAuth } from './AuthProvider'
+import {
+  clearPending,
+  codeDigits,
+  groupKey,
+  loadPending,
+  savePending,
+  type PendingEnroll,
+} from './pendingEnroll'
 
 type Panel = 'login' | 'signup'
 
@@ -160,93 +168,307 @@ function Gate() {
 
 // ---------------------------------------------------------------- enrol TOTP
 
+/** What the authenticator app shows as the account's name. Without it Supabase
+ *  falls back to the project's Site URL host, which reads as "localhost:3000"
+ *  until that's configured. */
+const ISSUER = 'The Tables'
+
+/** A touch-first device — almost always the phone the authenticator is on — so
+ *  lead with "open the app on this device" rather than a QR code it can't scan. */
+function isTouchDevice(): boolean {
+  try {
+    return window.matchMedia('(pointer: coarse)').matches
+  } catch {
+    return false
+  }
+}
+
+const canPaste = () => typeof navigator !== 'undefined' && !!navigator.clipboard?.readText
+
+/** The 6-digit code box, shared by setup and login. Takes the code however it
+ *  arrives — typed, pasted as "123 456", or offered by iOS autofill — and submits
+ *  itself the moment six digits are in, so coming back from the authenticator is
+ *  one paste and done. */
+function CodeField({
+  value,
+  onChange,
+  onComplete,
+  disabled,
+  autoFocus,
+  inputRef,
+}: {
+  value: string
+  onChange: (digits: string) => void
+  onComplete: (digits: string) => void
+  disabled: boolean
+  autoFocus?: boolean
+  inputRef: React.RefObject<HTMLInputElement | null>
+}) {
+  const [pasteNote, setPasteNote] = useState<string | null>(null)
+
+  const take = (raw: string) => {
+    const digits = codeDigits(raw)
+    onChange(digits)
+    if (digits.length === 6) onComplete(digits)
+    return digits
+  }
+
+  async function paste() {
+    setPasteNote(null)
+    try {
+      const digits = take(await navigator.clipboard.readText())
+      if (!digits) setPasteNote("There's no code on the clipboard yet — copy it in your authenticator first.")
+    } catch {
+      // Permission refused or unsupported: fall back to the keyboard's own paste.
+      inputRef.current?.focus()
+    }
+  }
+
+  return (
+    <div className="auth-field">
+      <span>6-digit code</span>
+      <div className="auth-code-row">
+        <input
+          ref={inputRef}
+          className="auth-code"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          aria-label="6-digit code"
+          placeholder="••••••"
+          value={value}
+          onChange={(e) => take(e.target.value)}
+          disabled={disabled}
+          autoFocus={autoFocus}
+          required
+        />
+        {canPaste() && (
+          <button type="button" className="auth-paste" onClick={() => void paste()} disabled={disabled}>
+            Paste
+          </button>
+        )}
+      </div>
+      {pasteNote && <div className="auth-hint">{pasteNote}</div>}
+    </div>
+  )
+}
+
+/** When the player comes back from the authenticator app, put the cursor in the
+ *  code box so the paste is the next thing they do. */
+function useFocusOnReturn(inputRef: React.RefObject<HTMLInputElement | null>, code: string) {
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && !code) inputRef.current?.focus()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [inputRef, code])
+}
+
 function Enroll() {
-  const { refresh, signOut } = useAuth()
-  const [qr, setQr] = useState<string | null>(null)
-  const [secret, setSecret] = useState('')
-  const [factorId, setFactorId] = useState('')
+  const { refresh, signOut, userId } = useAuth()
+  const [setup, setSetup] = useState<PendingEnroll | null>(null)
+  // A setup from before (an app switch that took too long) couldn't be resumed,
+  // so the key was replaced — the player may need to swap the entry in their app.
+  const [renewed, setRenewed] = useState(false)
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
   const started = useRef(false)
+  const codeRef = useRef<HTMLInputElement>(null)
+  const [touch] = useState(isTouchDevice)
+
+  useFocusOnReturn(codeRef, code)
 
   useEffect(() => {
-    if (started.current) return
+    if (started.current || !userId) return
     started.current = true
     ;(async () => {
       const supabase = requireSupabase()
-      // A dangling unverified factor from an abandoned attempt would block a new
-      // enrol, so clear any before starting.
-      const { data: existing } = await supabase.auth.mfa.listFactors()
-      for (const f of existing?.totp ?? []) {
-        if (f.status !== 'verified') await supabase.auth.mfa.unenroll({ factorId: f.id })
-      }
-      const { data, error } = await supabase.auth.mfa.enroll({ factorType: 'totp' })
-      if (error) {
-        setError(messageOf(error))
-        return
-      }
-      setQr(data.totp.qr_code)
-      setSecret(data.totp.secret)
-      setFactorId(data.id)
-    })()
-  }, [])
+      try {
+        // `all`, not `totp`: the totp bucket only lists verified factors, so the
+        // half-finished ones from earlier attempts are only visible here.
+        const { data: factors, error: fErr } = await supabase.auth.mfa.listFactors()
+        if (fErr) throw fErr
+        const unverified = (factors?.all ?? []).filter(
+          (f) => f.factor_type === 'totp' && f.status !== 'verified',
+        )
 
-  async function verify(e: React.FormEvent) {
-    e.preventDefault()
+        // Back from the authenticator app (often to a reloaded tab): carry on with
+        // the very same key instead of minting a new one.
+        const pending = loadPending(userId)
+        if (pending && unverified.some((f) => f.id === pending.factorId)) {
+          setSetup(pending)
+          return
+        }
+        if (pending) setRenewed(true)
+
+        // Otherwise start clean. Abandoned unverified factors count against the
+        // account's factor limit, so clear them before enrolling a new one.
+        for (const f of unverified) await supabase.auth.mfa.unenroll({ factorId: f.id })
+        let res = await supabase.auth.mfa.enroll({ factorType: 'totp', issuer: ISSUER })
+        if (res.error) res = await supabase.auth.mfa.enroll({ factorType: 'totp' })
+        if (res.error) throw res.error
+
+        const next: PendingEnroll = {
+          userId,
+          factorId: res.data.id,
+          secret: res.data.totp.secret,
+          uri: res.data.totp.uri,
+          qr: res.data.totp.qr_code,
+          at: Date.now(),
+        }
+        savePending(next)
+        setSetup(next)
+      } catch (err) {
+        setError(messageOf(err))
+      }
+    })()
+  }, [userId])
+
+  async function verify(digits: string) {
+    if (!setup || busy) return
+    if (digits.length !== 6) {
+      setError('Enter the 6-digit code your authenticator shows.')
+      return
+    }
     setBusy(true)
     setError(null)
     const supabase = requireSupabase()
     try {
-      const { data: ch, error: chErr } = await supabase.auth.mfa.challenge({ factorId })
+      const { data: ch, error: chErr } = await supabase.auth.mfa.challenge({ factorId: setup.factorId })
       if (chErr) throw chErr
       const { error: vErr } = await supabase.auth.mfa.verify({
-        factorId,
+        factorId: setup.factorId,
         challengeId: ch.id,
-        code: code.trim(),
+        code: digits,
       })
       if (vErr) throw vErr
+      clearPending()
       await refresh()
     } catch (err) {
       setError(messageOf(err))
+      setCode('')
+      codeRef.current?.focus()
     } finally {
       setBusy(false)
     }
   }
 
+  async function copyKey() {
+    if (!setup) return
+    try {
+      await navigator.clipboard.writeText(setup.secret)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2500)
+    } catch {
+      // No clipboard access: the key is shown below, selectable with one tap.
+    }
+  }
+
+  const appButtons = setup && (
+    <div className="auth-app">
+      <a className={touch ? 'auth-submit auth-app-open' : 'auth-secondary auth-app-open'} href={setup.uri}>
+        Open in authenticator app
+      </a>
+      <button type="button" className="auth-secondary" onClick={() => void copyKey()}>
+        {copied ? 'Copied ✓ — paste it into your app' : 'Copy setup key'}
+      </button>
+      <code className="auth-key" aria-label="Setup key">
+        {groupKey(setup.secret)}
+      </code>
+      <p className="auth-hint">
+        “Open” hands the key straight to Google or Microsoft Authenticator, 1Password or iPhone
+        Passwords. If nothing opens, copy the key and pick <i>Enter a setup key</i> in your app.
+      </p>
+    </div>
+  )
+
+  const qrCode = setup ? (
+    <div className="auth-qr">
+      <img src={setup.qr} alt="Authenticator QR code" />
+    </div>
+  ) : (
+    <div className="auth-qr">
+      <div className="auth-qr-wait">{error ? '—' : 'Loading…'}</div>
+    </div>
+  )
+
   return (
-    <form className="auth-form" onSubmit={verify}>
+    <form
+      className="auth-form"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void verify(code)
+      }}
+    >
       <h2 className="auth-h">Set up your authenticator</h2>
       <p className="auth-lead">
-        Scan this with your authenticator app, then enter the 6-digit code it shows.
-        You'll need it every time you log in.
+        {touch
+          ? 'Add The Tables to the authenticator app on this phone, then come back here and enter the 6-digit code it shows.'
+          : 'Scan the code with the authenticator app on your phone, then enter the 6-digit code it shows.'}{' '}
+        You'll use a fresh code each time you log in.
       </p>
-      <div className="auth-qr">
-        {qr ? <img src={qr} alt="Authenticator QR code" /> : <div className="auth-qr-wait">Loading…</div>}
-      </div>
-      {secret && (
-        <div className="auth-secret">
-          Can't scan? Enter this key by hand:
-          <code>{secret}</code>
+
+      {renewed && (
+        <div className="auth-notice">
+          That setup timed out, so here's a new key. If you already added The Tables to your app,
+          delete that entry and add this one.
         </div>
       )}
-      <label className="auth-field">
-        <span>6-digit code</span>
-        <input
-          inputMode="numeric"
-          pattern="[0-9]*"
-          maxLength={6}
-          value={code}
-          onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
-          autoComplete="one-time-code"
-          required
-        />
-      </label>
+
+      <div className="auth-step">
+        <span className="auth-step-n">1</span>
+        <div className="auth-step-body">
+          <b className="auth-step-title">{touch ? 'Add it to your authenticator' : 'Scan with your authenticator'}</b>
+          {touch ? (
+            <>
+              {setup ? appButtons : <div className="auth-hint">Preparing your key…</div>}
+              <details className="auth-more">
+                <summary>Setting up on a different device? Show the QR code</summary>
+                {qrCode}
+              </details>
+            </>
+          ) : (
+            <>
+              {qrCode}
+              {setup && (
+                <details className="auth-more">
+                  <summary>Authenticator on this computer? Open it or copy the key</summary>
+                  {appButtons}
+                </details>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="auth-step">
+        <span className="auth-step-n">2</span>
+        <div className="auth-step-body">
+          <b className="auth-step-title">Enter the code it shows</b>
+          <CodeField
+            value={code}
+            onChange={setCode}
+            onComplete={(d) => void verify(d)}
+            disabled={busy || !setup}
+            inputRef={codeRef}
+          />
+        </div>
+      </div>
+
       {error && <div className="auth-error">{error}</div>}
-      <button className="auth-submit" disabled={busy || !factorId} type="submit">
+      <button className="auth-submit" disabled={busy || !setup || code.length !== 6} type="submit">
         {busy ? 'Verifying…' : 'Verify and enter'}
       </button>
-      <button type="button" className="auth-link" onClick={() => void signOut()}>
+      <button
+        type="button"
+        className="auth-link"
+        onClick={() => {
+          clearPending()
+          void signOut()
+        }}
+      >
         Cancel and sign out
       </button>
     </form>
@@ -260,9 +482,16 @@ function Challenge() {
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const codeRef = useRef<HTMLInputElement>(null)
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
+  useFocusOnReturn(codeRef, code)
+
+  async function submit(digits: string) {
+    if (busy) return
+    if (digits.length !== 6) {
+      setError('Enter the 6-digit code your authenticator shows.')
+      return
+    }
     setBusy(true)
     setError(null)
     const supabase = requireSupabase()
@@ -276,36 +505,42 @@ function Challenge() {
       const { error: vErr } = await supabase.auth.mfa.verify({
         factorId: totp.id,
         challengeId: ch.id,
-        code: code.trim(),
+        code: digits,
       })
       if (vErr) throw vErr
       await refresh()
     } catch (err) {
       setError(messageOf(err))
+      setCode('')
+      codeRef.current?.focus()
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <form className="auth-form" onSubmit={submit}>
+    <form
+      className="auth-form"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void submit(code)
+      }}
+    >
       <h2 className="auth-h">Enter your code</h2>
-      <p className="auth-lead">Open your authenticator app and enter the 6-digit code.</p>
-      <label className="auth-field">
-        <span>6-digit code</span>
-        <input
-          inputMode="numeric"
-          pattern="[0-9]*"
-          maxLength={6}
-          value={code}
-          onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
-          autoComplete="one-time-code"
-          autoFocus
-          required
-        />
-      </label>
+      <p className="auth-lead">
+        Open your authenticator app, copy the 6-digit code for The Tables, and paste it here — it
+        goes in by itself.
+      </p>
+      <CodeField
+        value={code}
+        onChange={setCode}
+        onComplete={(d) => void submit(d)}
+        disabled={busy}
+        autoFocus
+        inputRef={codeRef}
+      />
       {error && <div className="auth-error">{error}</div>}
-      <button className="auth-submit" disabled={busy} type="submit">
+      <button className="auth-submit" disabled={busy || code.length !== 6} type="submit">
         {busy ? 'Checking…' : 'Enter'}
       </button>
       <button type="button" className="auth-link" onClick={() => void signOut()}>
