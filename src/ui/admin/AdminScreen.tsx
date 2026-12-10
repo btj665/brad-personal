@@ -2,11 +2,14 @@
 //
 // Everything here comes from the admin_* functions in the database, which check
 // is_admin server-side before returning a row — so this screen can't show a
-// non-admin anything even if it were somehow rendered for them. It's read-only:
-// signups, who's playing, and what they've wagered.
+// non-admin anything even if it were somehow rendered for them. It shows signups,
+// who's playing and what they've wagered, and it can remove a player — again via
+// a database function that enforces its own rules (admins only, never yourself,
+// never another admin), so the buttons here are a convenience, not the guard.
 
-import { useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 
+import { useAuth } from '../../auth/AuthProvider'
 import { requireSupabase } from '../../supa/client'
 
 interface Overview {
@@ -43,12 +46,29 @@ const money = (n: number) => '$' + Math.round(n).toLocaleString('en-US')
 const whenShort = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'
 
+const messageOf = (err: unknown, fallback: string) =>
+  err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : fallback
+
 export function AdminScreen() {
+  const { profile } = useAuth()
+  const me = profile?.username ?? null
   const [overview, setOverview] = useState<Overview | null>(null)
   const [players, setPlayers] = useState<Player[]>([])
   const [activity, setActivity] = useState<Activity[]>([])
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  // The player waiting on "are you sure?", and the one being removed right now.
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const confirmRef = useRef<HTMLDivElement>(null)
+  const target = confirming ? (players.find((p) => p.username === confirming) ?? null) : null
+
+  // Bring the "are you sure?" into view — on a phone the row you tapped may be
+  // well below it.
+  useEffect(() => {
+    if (confirming) confirmRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [confirming])
 
   const load = useCallback(async () => {
     const supabase = requireSupabase()
@@ -67,11 +87,33 @@ export function AdminScreen() {
       setPlayers((p.data as Player[]) ?? [])
       setActivity((a.data as Activity[]) ?? [])
     } catch (err) {
-      setError(err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : 'Failed to load.')
+      setError(messageOf(err, 'Failed to load.'))
     } finally {
       setLoading(false)
     }
   }, [])
+
+  const remove = useCallback(
+    async (username: string) => {
+      setRemoving(username)
+      setError(null)
+      setNotice(null)
+      try {
+        const { data, error: rpcErr } = await requireSupabase().rpc('admin_delete_user', {
+          p_username: username,
+        })
+        if (rpcErr) throw rpcErr
+        setConfirming(null)
+        setNotice(`Removed ${String(data ?? username)} — their login, balance and play history are gone.`)
+        await load()
+      } catch (err) {
+        setError(messageOf(err, `Couldn't remove ${username}.`))
+      } finally {
+        setRemoving(null)
+      }
+    },
+    [load],
+  )
 
   useEffect(() => {
     void load()
@@ -89,6 +131,7 @@ export function AdminScreen() {
       </header>
 
       {error && <div className="adm-error">{error}</div>}
+      {notice && <div className="adm-notice">{notice}</div>}
 
       {overview && (
         <>
@@ -120,6 +163,34 @@ export function AdminScreen() {
           <div className="adm-cols">
             <section className="adm-panel">
               <h2>Players</h2>
+              {target && (
+                // Above the table, not inside it: a row is as wide as the whole
+                // table, so on a phone the warning ran off the edge of the screen.
+                <div
+                  ref={confirmRef}
+                  className="adm-confirm-box adm-confirm-panel"
+                  role="alertdialog"
+                  aria-label={`Remove ${target.username}?`}
+                >
+                  <span>
+                    Remove <b>{target.username}</b>? This deletes their login, their{' '}
+                    {money(target.balance)} balance and all their play history. It can't be undone —
+                    they'd have to sign up again from scratch.
+                  </span>
+                  <span className="adm-confirm-actions">
+                    <button className="adm-cancel" onClick={() => setConfirming(null)} disabled={removing !== null}>
+                      Cancel
+                    </button>
+                    <button
+                      className="adm-remove adm-remove-go"
+                      onClick={() => void remove(target.username)}
+                      disabled={removing !== null}
+                    >
+                      {removing === target.username ? 'Removing…' : `Remove ${target.username}`}
+                    </button>
+                  </span>
+                </div>
+              )}
               <div className="adm-tablewrap">
                 <table className="adm-table">
                   <thead>
@@ -130,22 +201,46 @@ export function AdminScreen() {
                       <th className="r">Won</th>
                       <th className="r">Rounds</th>
                       <th className="r">Joined</th>
+                      <th className="adm-act" aria-label="Actions" />
                     </tr>
                   </thead>
                   <tbody>
-                    {players.map((p) => (
-                      <tr key={p.username}>
-                        <td>
-                          {p.username}
-                          {p.is_admin && <span className="adm-badge">admin</span>}
-                        </td>
-                        <td className="r">{money(p.balance)}</td>
-                        <td className="r">{money(p.total_wagered)}</td>
-                        <td className="r">{money(p.total_won)}</td>
-                        <td className="r">{p.rounds.toLocaleString()}</td>
-                        <td className="r">{whenShort(p.joined)}</td>
-                      </tr>
-                    ))}
+                    {players.map((p) => {
+                      // You can't remove yourself or another admin; the database
+                      // refuses both anyway, so just don't offer it.
+                      const removable = !p.is_admin && p.username !== me
+                      const asking = confirming === p.username
+                      return (
+                        <Fragment key={p.username}>
+                          <tr className={asking ? 'adm-row-asking' : undefined}>
+                            <td>
+                              {p.username}
+                              {p.is_admin && <span className="adm-badge">admin</span>}
+                              {p.username === me && <span className="adm-badge adm-badge-you">you</span>}
+                            </td>
+                            <td className="r">{money(p.balance)}</td>
+                            <td className="r">{money(p.total_wagered)}</td>
+                            <td className="r">{money(p.total_won)}</td>
+                            <td className="r">{p.rounds.toLocaleString()}</td>
+                            <td className="r">{whenShort(p.joined)}</td>
+                            <td className="r adm-act">
+                              {removable && (
+                                <button
+                                  className="adm-remove"
+                                  onClick={() => {
+                                    setNotice(null)
+                                    setConfirming(asking ? null : p.username)
+                                  }}
+                                  disabled={removing !== null}
+                                >
+                                  Remove
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        </Fragment>
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>

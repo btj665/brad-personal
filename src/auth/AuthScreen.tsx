@@ -9,6 +9,15 @@ import { useEffect, useRef, useState } from 'react'
 import { requireSupabase } from '../supa/client'
 import { useAuth } from './AuthProvider'
 import {
+  accountFromUri,
+  appsFor,
+  detectPlatform,
+  openLinkFor,
+  preferredApp,
+  rememberApp,
+  type AuthAppId,
+} from './authenticatorApps'
+import {
   clearPending,
   codeDigits,
   groupKey,
@@ -264,8 +273,120 @@ function useFocusOnReturn(inputRef: React.RefObject<HTMLInputElement | null>, co
   }, [inputRef, code])
 }
 
+/** "Which app do you use?" — and the route that works best for that app. */
+function AppPicker({
+  setup,
+  email,
+  touch,
+  copied,
+  onCopy,
+}: {
+  setup: PendingEnroll
+  email: string | null
+  touch: boolean
+  copied: boolean
+  onCopy: () => void
+}) {
+  const [platform] = useState(() => detectPlatform())
+  const apps = appsFor(platform)
+  const [app, setApp] = useState<AuthAppId>(() => preferredApp(platform))
+  const account = accountFromUri(setup.uri) || email || 'your account'
+  const link = openLinkFor(app, platform, { uri: setup.uri, secret: setup.secret, account, issuer: ISSUER })
+  const site = typeof window === 'undefined' ? 'this site' : window.location.hostname
+  const name = apps.find((a) => a.id === app)?.name ?? 'your app'
+
+  const pick = (id: AuthAppId) => {
+    setApp(id)
+    rememberApp(id)
+  }
+
+  // The big button: open the app when there's a link we trust, else copy the key.
+  const primary = touch ? 'auth-submit' : 'auth-secondary'
+  const openLabel =
+    app === 'other' ? 'Open in authenticator app' : `Open in ${name}`
+  const copyLabel = copied ? 'Copied ✓ — now paste it into your app' : 'Copy setup key'
+
+  const steps: Record<AuthAppId, React.ReactNode[]> = {
+    passwords: [
+      <>Tap <b>Open in iPhone Passwords</b>. A <i>Set Up Verification Code</i> sheet appears.</>,
+      <>Choose your saved login for <b>{site}</b> — the password Safari offered to save when you signed up. (No saved login? Pick another app above, or save the password in Passwords first.)</>,
+      <>Come back here and tap the code box. Safari offers the code just above the keyboard — tap it and you're in. From now on Safari fills in your code every time you log in.</>,
+    ],
+    google: [
+      <>Tap <b>Open in Google Authenticator</b> and confirm the import of 1 account.</>,
+      <>Didn't open? Tap <b>Copy setup key</b>, then in Google Authenticator tap <b>+</b> → <b>Enter a setup key</b>, name it <b>{ISSUER}</b>, paste the key, keep <i>Time based</i> → <b>Add</b>.</>,
+      <>Tap the 6-digit code for {ISSUER} to copy it, come back here and tap <b>Paste</b>.</>,
+    ],
+    microsoft: [
+      <>Tap <b>Copy setup key</b>.</>,
+      <>In Microsoft Authenticator tap <b>+</b> → <b>Other account (Google, Facebook, etc.)</b> → <b>Enter code manually</b>.</>,
+      <>Account name <b>{ISSUER}</b>, paste the key as the <i>Secret key</i> → <b>Finish</b>.</>,
+      <>Tap {ISSUER} to see its code, copy it, come back here and tap <b>Paste</b>.</>,
+    ],
+    onepassword: [
+      <>Tap <b>Copy setup key</b>.</>,
+      <>In 1Password open your login for <b>{site}</b> (or create one) → <b>Edit</b> → <b>Add More</b> → <b>One-Time Password</b>, paste the key → <b>Save</b>.</>,
+      <>Copy the 6-digit code it shows, come back here and tap <b>Paste</b> — or let 1Password fill it in.</>,
+    ],
+    authy: [
+      <>Tap <b>Copy setup key</b>.</>,
+      <>In Authy tap <b>+</b> → <b>Enter key manually</b>, paste the key, name it <b>{ISSUER}</b> → <b>Save</b>.</>,
+      <>Copy the 6-digit code, come back here and tap <b>Paste</b>.</>,
+    ],
+    other: [
+      <>
+        Tap <b>Open in authenticator app</b>
+        {platform === 'android' ? ' and choose your app from the list.' : ' — your phone hands the key to its default authenticator.'}
+      </>,
+      <>Or tap <b>Copy setup key</b> and look for <i>Enter a setup key</i> or <i>Enter code manually</i> in your app.</>,
+      <>Come back here with the 6-digit code and tap <b>Paste</b>.</>,
+    ],
+  }
+
+  return (
+    <div className="auth-app">
+      <div className="auth-apps" role="radiogroup" aria-label="Your authenticator app">
+        {apps.map((a) => (
+          <button
+            key={a.id}
+            type="button"
+            role="radio"
+            aria-checked={a.id === app}
+            className={`auth-app-chip${a.id === app ? ' on' : ''}`}
+            onClick={() => pick(a.id)}
+          >
+            {a.name}
+          </button>
+        ))}
+      </div>
+
+      {link ? (
+        <a className={`${primary} auth-app-open`} href={link}>
+          {openLabel}
+        </a>
+      ) : null}
+      <button
+        type="button"
+        className={link ? 'auth-secondary' : `${primary} auth-copy`}
+        onClick={onCopy}
+      >
+        {copyLabel}
+      </button>
+      <code className="auth-key" aria-label="Setup key">
+        {groupKey(setup.secret)}
+      </code>
+
+      <ol className="auth-howto">
+        {steps[app].map((s, i) => (
+          <li key={i}>{s}</li>
+        ))}
+      </ol>
+    </div>
+  )
+}
+
 function Enroll() {
-  const { refresh, signOut, userId } = useAuth()
+  const { refresh, signOut, userId, email } = useAuth()
   const [setup, setSetup] = useState<PendingEnroll | null>(null)
   // A setup from before (an app switch that took too long) couldn't be resumed,
   // so the key was replaced — the player may need to swap the entry in their app.
@@ -367,21 +488,7 @@ function Enroll() {
   }
 
   const appButtons = setup && (
-    <div className="auth-app">
-      <a className={touch ? 'auth-submit auth-app-open' : 'auth-secondary auth-app-open'} href={setup.uri}>
-        Open in authenticator app
-      </a>
-      <button type="button" className="auth-secondary" onClick={() => void copyKey()}>
-        {copied ? 'Copied ✓ — paste it into your app' : 'Copy setup key'}
-      </button>
-      <code className="auth-key" aria-label="Setup key">
-        {groupKey(setup.secret)}
-      </code>
-      <p className="auth-hint">
-        “Open” hands the key straight to Google or Microsoft Authenticator, 1Password or iPhone
-        Passwords. If nothing opens, copy the key and pick <i>Enter a setup key</i> in your app.
-      </p>
-    </div>
+    <AppPicker setup={setup} email={email} touch={touch} copied={copied} onCopy={() => void copyKey()} />
   )
 
   const qrCode = setup ? (

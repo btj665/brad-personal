@@ -354,3 +354,50 @@ begin
     limit greatest(1, least(p_limit, 500));
 end;
 $$;
+
+-- Remove a player for good: their login, profile, wallet and play history. The
+-- profile, wallet and activity rows all reference auth.users with ON DELETE
+-- CASCADE, as do Supabase's own sessions, identities and MFA factors, so deleting
+-- the auth user takes everything with it in one statement.
+--
+-- Guard rails, enforced here rather than trusted to the screen: only an admin can
+-- call it, an admin can't remove themselves (that would lock the owner out), and
+-- another admin can't be removed this way — demote them first. Returns the
+-- username removed.
+create or replace function public.admin_delete_user(p_username text)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  target uuid;
+  target_admin boolean;
+  target_name text;
+begin
+  if not public.is_admin() then
+    raise exception 'not authorized';
+  end if;
+
+  select p.id, p.is_admin, p.username into target, target_admin, target_name
+  from public.profiles p
+  where p.username = p_username;
+
+  if target is null then
+    raise exception 'no player named %', p_username;
+  end if;
+  if target = auth.uid() then
+    raise exception 'you can''t remove your own account';
+  end if;
+  if target_admin then
+    raise exception '% is an admin — remove their admin flag first', target_name;
+  end if;
+
+  delete from auth.users where id = target;
+  return target_name;
+end;
+$$;
+
+-- Admins only, through the check above; nobody signed out can even call it.
+revoke execute on function public.admin_delete_user(text) from public, anon;
+grant execute on function public.admin_delete_user(text) to authenticated;
